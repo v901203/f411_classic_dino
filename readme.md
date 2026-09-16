@@ -2,6 +2,11 @@
 
 基於 **STM32F411** 微控制器與 **PCF8574 I2C 擴充模組** 開發的 HD44780 1602 液晶顯示驅動庫，並在上層架構中實作非同步狀態機驅動的經典 **Chrome Dino（小恐龍跳躍跑酷）** 嵌入式遊戲。
 
+
+
+<video src="https://github.com/user-attachments/assets/5e341c70-6e69-428a-950c-7182bf9cabb9" controls width="600"></video>
+
+
 ---
 
 ## 專案亮點 (Key Features)
