@@ -2,7 +2,9 @@
 
 以 STM32F411 和 I2C LCD1602 製作的小恐龍跑酷遊戲。按下開發板的 PA0 按鍵，讓恐龍跳過仙人掌。撞上障礙物後，再按一次即可重新開始。
 
-<video src="https://github.com/user-attachments/assets/5e341c70-6e69-428a-950c-7182bf9cabb9" controls width="600"></video>
+## 遊玩演示
+
+[觀看完整遊玩影片（MP4）](204bb646-42ad-44c9-8921-f4fc05a3f862.mp4)
 
 ## 功能
 
@@ -36,11 +38,12 @@ LCD 的 I2C 7-bit 位址預設為 `0x27`，可修改 [Core/Src/main.c](Core/Src/
 | [Core/Inc/my_lcd1602.h](Core/Inc/my_lcd1602.h) | LCD 驅動介面 |
 | [Core/Src/my_lcd1602.c](Core/Src/my_lcd1602.c) | PCF8574 / HD44780 LCD 驅動 |
 | [Drivers/](Drivers/) | STM32 HAL 與 CMSIS |
+| [Middlewares/](Middlewares/) | FreeRTOS 與 CMSIS-RTOS v2 |
 | [dino.ioc](dino.ioc) | STM32CubeMX 設定 |
 
-## 開發中的 FreeRTOS 版本
+## FreeRTOS 與 UART 操作
 
-FreeRTOS 與 UART CLI 目前屬於本機開發中的韌體。該版本將按鍵、遊戲更新與 UART 指令分成三個任務。USART1 使用 PA9（TX）、PA10（RX），設定為 115200 baud、8N1。
+韌體使用 FreeRTOS，將按鍵、遊戲更新與 UART 指令分成三個任務。USART1 使用 PA9（TX）、PA10（RX），設定為 115200 baud、8N1。
 
 | 指令 | 說明 |
 | --- | --- |

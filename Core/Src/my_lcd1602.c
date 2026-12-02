@@ -11,7 +11,7 @@
 static void LCD_Write4Bits(LCD1602_Handle_t *dev, uint8_t nibble, uint8_t rs) {
     uint8_t data = (nibble & 0xF0) | dev->backlight_val | rs;
 
-    // Pulse E: High -> Low
+    // Pulse E: High -> Low先不用
     uint8_t pkt[2] = { data | LCD_PIN_EN, data & ~LCD_PIN_EN };
     HAL_I2C_Master_Transmit(dev->hi2c, dev->dev_addr, pkt, 2, 10);
 }

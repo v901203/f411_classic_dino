@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "cmsis_os.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -27,15 +28,22 @@
 #include <stdlib.h>
 #include <stdio.h>
 
+#include "FreeRTOS.h"
+#include "task.h"
+#include "queue.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+typedef enum {
+    DINO_AIR = 0,
+    DINO_GROUND = 1
+} DinoPos_t;
 
 typedef enum {
-    DINO_AIR = 0,   // Á©∫‰∏≠ (Row 0)
-    DINO_GROUND = 1 // ?ú∞?ù¢ (Row 1)
-} DinoPos_t;
+    EVENT_NONE = 0,
+    EVENT_JUMP
+} ButtonEvent_t;
 
 typedef struct {
     DinoPos_t pos;
@@ -59,69 +67,98 @@ typedef struct {
 /* Private variables ---------------------------------------------------------*/
 I2C_HandleTypeDef hi2c1;
 
+/* Definitions for defaultTask */
+osThreadId_t defaultTaskHandle;
+const osThreadAttr_t defaultTask_attributes = {
+  .name = "defaultTask",
+  .stack_size = 128 * 4,
+  .priority = (osPriority_t) osPriorityNormal,
+};
 /* USER CODE BEGIN PV */
 LCD1602_Handle_t lcd;
 DinoGame_t game;
 
-// 4 Áµ? 5x8 ÈªûÈô£Â≠óÂ?ÉÂ?ñÂΩ¢
+// 4 ÁµÑ 5x8 ÈªûÈô£Â≠óÂÖÉÂúñÂΩ¢
 const uint8_t DINO_RUN1[8] = {
-    0b00111, 0b00101, 0b00111, 0b10110,
-    0b11111, 0b01110, 0b01010, 0b01000
+    0b00111,
+	0b00101,
+	0b00111,
+	0b10110,
+    0b11111,
+	0b01110,
+	0b01010,
+	0b01000
 };
 
 const uint8_t DINO_RUN2[8] = {
-    0b00111, 0b00101, 0b00111, 0b10110,
-    0b11111, 0b01110, 0b01010, 0b00010
+    0b00111,
+	0b00101,
+	0b00111,
+	0b10110,
+    0b11111,
+	0b01110,
+	0b01010,
+	0b00010
 };
 
 const uint8_t DINO_JUMP[8] = {
-    0b00111, 0b00101, 0b00111, 0b10110,
-    0b11111, 0b01110, 0b10001, 0b00000
+    0b00111,
+	0b00101,
+	0b00111,
+	0b10110,
+    0b11111,
+	0b01110,
+	0b10001,
+	0b00000
 };
 
-// ??†Á?óÁ?à‰?ô‰∫∫??åÔ?ö‰∏ªÂπ? 3 ??èÁ?†ÂØ¨?ÅÂÖ©?Å¥??öÂØ¶??ãË?Ç„?ÅÂØ¶ÂøÉÂ?ïÈÉ®
 const uint8_t CACTUS[8] = {
-    0b00100, //     ???
-    0b00100, //     ???
-    0b10101, // ???   ???   ???
-    0b11111, // ??†‚?†‚?†‚?†‚?†‚?†‚??
-    0b00111, //     ??†‚?†‚??
-    0b00100, //     ???
-    0b01110, //  ??†‚?†‚?†‚??
-    0b01110  //  ??†‚?†‚?†‚?? (??†Â?öÂú∞?ü∫)
+    0b00100,
+	0b01110,
+	0b11111,
+	0b11111,
+    0b01110,
+	0b01110,
+	0b11111,
+	0b11111
 };
+
+// FreeRTOS Áâ©‰ª∂
+QueueHandle_t xButtonQueue;
+TaskHandle_t xInputTaskHandle = NULL;
+TaskHandle_t xGameTaskHandle = NULL;
+
+// Register-level UART CLI ËàáÂãïÊÖãÈÄüÂ∫¶ÊéßÂà∂
+#define UART_RX_BUF_SIZE 64
+uint8_t g_uart_rx_buf[UART_RX_BUF_SIZE];
+volatile uint32_t g_game_speed_ms = 380;
+
+QueueHandle_t xCLIQueue;
+TaskHandle_t xCLITaskHandle = NULL;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_I2C1_Init(void);
-/* USER CODE BEGIN PFP */
+void StartDefaultTask(void *argument);
 
+/* USER CODE BEGIN PFP */
+void Task_Input(void *argument);
+void Task_Game(void *argument);
+void Task_CLI(void *argument);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-/* USER CODE BEGIN 0 */
-// Ëº∏Âá∫?ñÆ‰∏?Â≠óÂ?ÉËá≥ 1602 (?îØ?è¥?á™Ë®ÇÂ?óÂ?? 0~7 ??á‰??à¨ ASCII)
+
+// Ëº∏Âá∫?ÔøΩÔøΩÔøΩ?Â≠óÔøΩ?ÔøΩËá≥ 1602 (?ÔøΩÔøΩ?ÔøΩÔøΩ?ÔøΩÔøΩË®ÇÔøΩ?ÔøΩÔøΩ?? 0~7 ??ÔøΩÔøΩ??ÔøΩÔøΩ ASCII)
 void LCD_PutChar(uint8_t c) {
     LCD1602_WriteChar(&lcd, c);
 }
 
-// ?ÅµÊ∏? PA0 ??âÈ?ïÊ?â‰?ãÁû¨??? (Rising Edge)
-bool IsJumpPressed(void) {
-    static uint8_t last_state = GPIO_PIN_RESET;
-    uint8_t current_state = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0);
 
-    if (current_state == GPIO_PIN_SET && last_state == GPIO_PIN_RESET) {
-        last_state = current_state;
-        return true;
-    }
-    last_state = current_state;
-    return false;
-}
-
-// ??çÁΩÆ??äÊà≤Ë≥áÊ??
+// ??ÔøΩÁΩÆ??ÔøΩÊà≤Ë≥áÔøΩ??
 void Game_Reset(void) {
     game.pos = DINO_GROUND;
     game.jump_ticks = 0;
@@ -130,6 +167,81 @@ void Game_Reset(void) {
     game.is_game_over = false;
     memset(game.ground, ' ', 16);
     LCD1602_Clear(&lcd);
+}
+
+void My_UART1_Register_Init(void)
+{
+    // 1. ÈñãÂïü GPIOA (Bit 0)„ÄÅDMA2 (Bit 22)„ÄÅUSART1 (Bit 4) ÊôÇËÑà
+    RCC->AHB1ENR |= (1 << 0) | (1 << 22);
+    RCC->APB2ENR |= (1 << 4);
+
+    // 2. ÈÖçÁΩÆ PA9 (TX) Ëàá PA10 (RX) ÁÇ∫Ë§áÁî®ÂäüËÉΩ AF7
+    GPIOA->MODER &= ~((3 << (9 * 2)) | (3 << (10 * 2)));
+    GPIOA->MODER |=  ((2 << (9 * 2)) | (2 << (10 * 2)));
+    GPIOA->AFR[1] &= ~((0xF << ((9 - 8) * 4)) | (0xF << ((10 - 8) * 4)));
+    GPIOA->AFR[1] |=  ((7   << ((9 - 8) * 4)) | (7   << ((10 - 8) * 4)));
+
+    // 3. Ë®≠ÂÆöÈÆëÁéá 115200 (16MHz HSI ÊôÇËÑà‰∏ã)
+    USART1->BRR = 0x008B;
+
+    // 4. ÈñãÂïü DMA Êé•Êî∂ (DMAR) Ëàá USART1 (UE, IDLEIE, TE, RE)
+    USART1->CR3 |= (1 << 6);
+    USART1->CR1 = (1 << 13) | (1 << 4) | (1 << 3) | (1 << 2);
+
+    // 5. ÈÖçÁΩÆ DMA2 Stream 2, Channel 4 (Â∞çÊáâ USART1_RX)
+    DMA2_Stream2->CR = 0;
+    while (DMA2_Stream2->CR & (1 << 0));
+
+    DMA2_Stream2->PAR  = (uint32_t)&(USART1->DR);
+    DMA2_Stream2->M0AR = (uint32_t)g_uart_rx_buf;
+    DMA2_Stream2->NDTR = UART_RX_BUF_SIZE;
+
+    DMA2_Stream2->CR |= (4 << 25) | (1 << 10) | (1 << 8); // Ch4, MINC, CIRC
+    DMA2_Stream2->CR |= (1 << 0);                         // Enable DMA
+
+    // 6. NVIC ÂïüÁî® USART1 ‰∏≠Êñ∑ (ÂÑ™ÂÖàÁ¥ö 6ÔºåÁ¨¶Âêà FreeRTOS ÁÆ°ÁêÜÁØÑÂúç)
+    NVIC_SetPriority(USART1_IRQn, 6);
+    NVIC_EnableIRQ(USART1_IRQn);
+}
+
+void My_UART1_SendChar(char c)
+{
+    while (!(USART1->SR & (1 << 7)));
+    USART1->DR = (uint8_t)c;
+}
+
+void My_UART1_SendString(const char *str)
+{
+    while (*str)
+    {
+        My_UART1_SendChar(*str++);
+    }
+}
+
+void USART1_IRQHandler(void)
+{
+    if (USART1->SR & (1 << 4)) // IDLE Á©∫Èñí‰∏≠Êñ∑Ëß∏Áôº
+    {
+        volatile uint32_t dummy = USART1->SR;
+        dummy = USART1->DR;
+        (void)dummy;
+
+        uint16_t rx_len = UART_RX_BUF_SIZE - (uint16_t)(DMA2_Stream2->NDTR);
+
+        if (rx_len > 0 && rx_len < UART_RX_BUF_SIZE)
+        {
+            g_uart_rx_buf[rx_len] = '\0';
+            BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+            xQueueSendFromISR(xCLIQueue, g_uart_rx_buf, &xHigherPriorityTaskWoken);
+            portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
+        }
+
+        // ÈáçË®≠ DMA Ë®àÊï∏Âô®ÔºåËÆì‰∏ã‰∏ÄÁ≠ÜÊåá‰ª§ÂæûÈ†≠ÂØ´ÂÖ•
+        DMA2_Stream2->CR &= ~(1 << 0);
+        while (DMA2_Stream2->CR & (1 << 0));
+        DMA2_Stream2->NDTR = UART_RX_BUF_SIZE;
+        DMA2_Stream2->CR |= (1 << 0);
+    }
 }
 /* USER CODE END 0 */
 
@@ -163,107 +275,77 @@ int main(void)
   MX_GPIO_Init();
   MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
-
   if (LCD1602_Init(&lcd, &hi2c1, 0x27)) {
-        HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET); // Á∂†Á?à‰∫ÆÔºöInit ??êÂ??
+        HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
 
-        // 1. Â∞? 4 ÁµÑÈ?ûÈô£??ñÂØ´?Ö• CGRAM (‰ΩçÁΩÆ 0 ~ 3)
         LCD1602_CreateCustomChar(&lcd, 0, DINO_RUN1);
         LCD1602_CreateCustomChar(&lcd, 1, DINO_RUN2);
         LCD1602_CreateCustomChar(&lcd, 2, DINO_JUMP);
         LCD1602_CreateCustomChar(&lcd, 3, CACTUS);
 
-        // 2. ??ùÂ?ãÂ?ñÈ?äÊà≤????ãË?áÊ?ÖÁ©∫?û¢Âπ?
         Game_Reset();
     } else {
-        HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET); // Á¥ÖÁ?à‰∫ÆÔºöI2C ?è°??ãÂ§±???
+        HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
         while(1);
     }
 
-  /* USER CODE END 2 */
+    // 1. Âª∫Á´ã‰ΩáÂàó
+    xButtonQueue = xQueueCreate(3, sizeof(ButtonEvent_t));
+    xCLIQueue    = xQueueCreate(2, UART_RX_BUF_SIZE);
 
+    // 2. ÂàùÂßãÂåñÁ¥îÊö´Â≠òÂô® UART1 + DMA
+    My_UART1_Register_Init();
+    My_UART1_SendString("\r\nDino CLI Ready! Commands: jump / speed <ms> / status\r\n> ");
+
+    // 3. Âª∫Á´ã‰∏âÂÄã‰ªªÂãô
+    xTaskCreate(Task_Input, "InputTask", 128, NULL, 3, &xInputTaskHandle);
+    xTaskCreate(Task_Game,  "GameTask",  256, NULL, 2, &xGameTaskHandle);
+    xTaskCreate(Task_CLI,   "CLITask",   256, NULL, 2, &xCLITaskHandle);
+    /* USER CODE END 2 */
+
+    /* Infinite loop */
+    /* USER CODE BEGIN WHILE */
+
+    /* USER CODE END WHILE */
+
+  /* Init scheduler */
+  osKernelInitialize();
+
+  /* USER CODE BEGIN RTOS_MUTEX */
+  /* add mutexes, ... */
+  /* USER CODE END RTOS_MUTEX */
+
+  /* USER CODE BEGIN RTOS_SEMAPHORES */
+  /* add semaphores, ... */
+  /* USER CODE END RTOS_SEMAPHORES */
+
+  /* USER CODE BEGIN RTOS_TIMERS */
+  /* start timers, add new ones, ... */
+  /* USER CODE END RTOS_TIMERS */
+
+  /* USER CODE BEGIN RTOS_QUEUES */
+  /* add queues, ... */
+  /* USER CODE END RTOS_QUEUES */
+
+  /* Create the thread(s) */
+  /* creation of defaultTask */
+  defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
+
+  /* USER CODE BEGIN RTOS_THREADS */
+  /* add threads, ... */
+  /* USER CODE END RTOS_THREADS */
+
+  /* USER CODE BEGIN RTOS_EVENTS */
+  /* add events, ... */
+  /* USER CODE END RTOS_EVENTS */
+
+  /* Start scheduler */
+  osKernelStart();
+  /* We should never get here as control is now taken by the scheduler */
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-    uint32_t last_tick = 0;
-    while (1)
+  while (1)
     {
-        // 1. ?ç≥??ÇÂÅµÊ∏¨Ê?âÈçµ (?õ∂Âª∂ÈÅ≤)
-        if (IsJumpPressed()) {
-            if (game.is_game_over) {
-                Game_Reset();
-            } else if (game.pos == DINO_GROUND) {
-                game.pos = DINO_AIR;
-                game.jump_ticks = 3; // Á©∫‰∏≠ÊªØÁ?? 3 ?ãÈ?±Ê??
-            }
-        }
-
-        // 2. ??äÊà≤ÁØ???çÊé®?? (ÊØ? 200ms ?à∑?ñ∞‰∏?Ê≠?)
-        if (!game.is_game_over && (HAL_GetTick() - last_tick >= 350)) {
-            last_tick = HAL_GetTick();
-
-            // Ë∑≥Ë?çÊªØÁ©∫Ë?ïÁ??
-            if (game.pos == DINO_AIR) {
-                if (game.jump_ticks > 0) {
-                    game.jump_ticks--;
-                } else {
-                    game.pos = DINO_GROUND; // ?êΩ?ú∞
-                }
-            }
-
-            // ?ú∞?ù¢??ëÂ∑¶?é®Áß?
-            for (int i = 0; i < 15; i++) {
-                game.ground[i] = game.ground[i + 1];
-            }
-
-            // ?î¢??ü‰?ô‰∫∫??? (‰øùÊ?ÅÈ?ìÈ??)
-            static uint8_t spawn_cd = 0;
-            if (spawn_cd == 0 && (rand() % 4 == 0)) {
-                game.ground[15] = 3; // ?á™Ë®ÇÂ?óÂ?? 3: CACTUS
-                spawn_cd = 4;
-            } else {
-                game.ground[15] = ' ';
-                if (spawn_cd > 0) spawn_cd--;
-            }
-
-            // Á¢∞Ê?ûÂà§ÂÆ?
-            if (game.pos == DINO_GROUND && game.ground[1] == 3) {
-                game.is_game_over = true;
-                LCD1602_Clear(&lcd);
-                LCD1602_SetCursor(&lcd, 3, 0);
-                LCD1602_Print(&lcd, "GAME OVER!");
-                LCD1602_SetCursor(&lcd, 2, 1);
-                LCD1602_Print(&lcd, "Press to retry");
-                continue;
-            }
-
-            game.score++;
-            game.anim_step = !game.anim_step;
-
-            // Ê∏≤Ê?ìÁ¨¨ 0 Ë°? (Á©∫‰∏≠)
-            LCD1602_SetCursor(&lcd, 0, 0);
-            for (int i = 0; i < 12; i++) {
-                if (i == 1 && game.pos == DINO_AIR) {
-                    LCD_PutChar(2); // Ë∑≥Ë?çÊ?êÈ??
-                } else {
-                    LCD_PutChar(' ');
-                }
-            }
-            // ?è≥‰∏äË?íÂõ∫ÂÆöÈ°ØÁ§? 4 ‰ΩçÊï∏??ÜÊï∏
-            LCD1602_SetCursor(&lcd, 12, 0);
-            char score_buf[5];
-            sprintf(score_buf, "%4d", game.score);
-            LCD1602_Print(&lcd, score_buf);
-
-            // Ê∏≤Ê?ìÁ¨¨ 1 Ë°? (?ú∞?ù¢)
-            LCD1602_SetCursor(&lcd, 0, 1);
-            for (int i = 0; i < 16; i++) {
-            if (i == 1 && game.pos == DINO_GROUND) {
-            	LCD_PutChar(game.anim_step ? 0 : 1); // ??êÈ?çË?èÊ≠•
-                } else {
-                	LCD_PutChar((uint8_t)game.ground[i]); // ‰ªô‰∫∫??åÊ?ñÁ©∫?ôΩ
-                }
-            }
-        }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -359,24 +441,13 @@ static void MX_GPIO_Init(void)
 
   /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOA_CLK_ENABLE();
-  __HAL_RCC_GPIOD_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12|GPIO_PIN_14, GPIO_PIN_RESET);
-
-  /*Configure GPIO pin : PA0 */
-  GPIO_InitStruct.Pin = GPIO_PIN_0;
+  /*Configure GPIO pins : PA0 PA1 */
+  GPIO_InitStruct.Pin = GPIO_PIN_0|GPIO_PIN_1;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
-
-  /*Configure GPIO pins : PD12 PD14 */
-  GPIO_InitStruct.Pin = GPIO_PIN_12|GPIO_PIN_14;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
 
 /* USER CODE BEGIN MX_GPIO_Init_2 */
 /* USER CODE END MX_GPIO_Init_2 */
@@ -384,7 +455,231 @@ static void MX_GPIO_Init(void)
 
 /* USER CODE BEGIN 4 */
 
+/**
+  * @brief  ÊåâÈçµËº∏ÂÖ•ÊéÉÊèè‰ªªÂãô (È´òÂÑ™ÂÖàÁ¥öÔºåÂø´ÈÄüÂèçÊáâ)
+  */
+void Task_Input(void *argument)
+{
+    uint8_t last_state = GPIO_PIN_RESET;
+
+    for (;;)
+    {
+        uint8_t current_state = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0);
+
+        // ÂÅµÊ∏¨ Rising Edge
+        if (current_state == GPIO_PIN_SET && last_state == GPIO_PIN_RESET)
+        {
+            ButtonEvent_t evt = EVENT_JUMP;
+            // ÈùûÈòªÂ°ûÂºèÂÇ≥ÂÖ•‰ΩáÂàó (Wait 0 ticks)ÔºåËã•Êªø‰∫ÜÁõ¥Êé•ÂøΩÁï•
+            xQueueSend(xButtonQueue, &evt, 0);
+        }
+        last_state = current_state;
+
+        // ‰ªªÂãô‰ºëÁú† 10ms (ÈáãÊîæ CPU Áµ¶ÂÖ∂‰ªñ‰ªªÂãôÔºåÂêåÊôÇÈÅîÂà∞Ê∂àÊäñÊïàÊûú)
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+/**
+  * @brief  ÈÅäÊà≤‰∏ªÈÇèËºØËàáÁï´Èù¢Âà∑Êñ∞‰ªªÂãô (‰ª•Âõ∫ÂÆöÊôÇÈñìÈñìÈöîÊé®ÈÄ≤)
+  */
+void Task_Game(void *argument)
+{
+    TickType_t xLastWakeTime = xTaskGetTickCount();
+
+    for (;;)
+    {
+        // 1. Ê™¢Êü•ÊòØÂê¶ÊúâÊåâÈçµ‰∫ã‰ª∂ÂÇ≥ÂÖ•
+        ButtonEvent_t evt;
+        if (xQueueReceive(xButtonQueue, &evt, 0) == pdPASS)
+        {
+            if (evt == EVENT_JUMP)
+            {
+                if (game.is_game_over)
+                {
+                    Game_Reset();
+                }
+                else if (game.pos == DINO_GROUND)
+                {
+                    game.pos = DINO_AIR;
+                    game.jump_ticks = 2; // Á©∫‰∏≠ÊªØÁïô 2 ÂÄãÁØÄÊãç
+                }
+            }
+        }
+
+        // 2. Êé®ÈÄ≤‰∏ñÁïåÁØÄÊãç (Ëã•Èùû Game Over)
+        if (!game.is_game_over)
+        {
+            // ÊªØÁ©∫Ë®àÊôÇ
+            if (game.pos == DINO_AIR)
+            {
+                if (game.jump_ticks > 0)
+                {
+                    game.jump_ticks--;
+                }
+                else
+                {
+                    game.pos = DINO_GROUND;
+                }
+            }
+
+            // Âú∞Èù¢ÂêëÂ∑¶Êé®Áßª
+            for (int i = 0; i < 15; i++)
+            {
+                game.ground[i] = game.ground[i + 1];
+            }
+
+            // Áî¢Áîü‰ªô‰∫∫Êéå
+            static uint8_t spawn_cd = 0;
+            if (spawn_cd == 0 && (rand() % 4 == 0))
+            {
+                game.ground[15] = 3; // Ëá™Ë®ÇÂ≠óÂÖÉ 3: CACTUS
+                spawn_cd = 4;
+            }
+            else
+            {
+                game.ground[15] = ' ';
+                if (spawn_cd > 0) spawn_cd--;
+            }
+
+            // Á¢∞ÊíûÂà§ÂÆö
+            if (game.pos == DINO_GROUND && game.ground[1] == 3)
+            {
+                game.is_game_over = true;
+                LCD1602_Clear(&lcd);
+                LCD1602_SetCursor(&lcd, 3, 0);
+                LCD1602_Print(&lcd, "GAME OVER!");
+                LCD1602_SetCursor(&lcd, 2, 1);
+                LCD1602_Print(&lcd, "Press to retry");
+
+                // Ë∑≥Ëá≥‰∏ã‰∏ÄÈÄ±ÊúüÁ≠âÂæÖÊåâÈçµ
+                vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(g_game_speed_ms));
+                continue;
+            }
+
+            game.score++;
+            game.anim_step = !game.anim_step;
+
+            // Ê∏≤ÊüìÁ¨¨ 0 Ë°å (Á©∫‰∏≠)
+            LCD1602_SetCursor(&lcd, 0, 0);
+            for (int i = 0; i < 12; i++)
+            {
+                if (i == 1 && game.pos == DINO_AIR)
+                {
+                    LCD_PutChar(2);
+                }
+                else
+                {
+                    LCD_PutChar(' ');
+                }
+            }
+            // Âè≥‰∏äËßíÂàÜÊï∏
+            LCD1602_SetCursor(&lcd, 12, 0);
+            char score_buf[5];
+            sprintf(score_buf, "%4d", game.score);
+            LCD1602_Print(&lcd, score_buf);
+
+            // Ê∏≤ÊüìÁ¨¨ 1 Ë°å (Âú∞Èù¢)
+            LCD1602_SetCursor(&lcd, 0, 1);
+            for (int i = 0; i < 16; i++)
+            {
+                if (i == 1 && game.pos == DINO_GROUND)
+                {
+                    LCD_PutChar(game.anim_step ? 0 : 1);
+                }
+                else
+                {
+                    LCD_PutChar((uint8_t)game.ground[i]);
+                }
+            }
+        }
+
+        // 3. Á≤æÁ¢∫Âª∂ÈÅ≤Ëá≥‰∏ã‰∏ÄÂÄã 380ms ÈÄ±Êúü (ÂÆåÂÖ®‰∏çËÄó CPU)
+        vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(g_game_speed_ms));
+    }
+}
+void Task_CLI(void *argument)
+{
+    char cmd[UART_RX_BUF_SIZE];
+
+    for (;;)
+    {
+        if (xQueueReceive(xCLIQueue, cmd, portMAX_DELAY) == pdPASS)
+        {
+            cmd[strcspn(cmd, "\r\n")] = '\0';
+
+            if (strcmp(cmd, "jump") == 0)
+            {
+                ButtonEvent_t evt = EVENT_JUMP;
+                xQueueSend(xButtonQueue, &evt, 0);
+                My_UART1_SendString("[OK] Jump!\r\n> ");
+            }
+            else if (strncmp(cmd, "speed ", 6) == 0)
+            {
+                int val = atoi(&cmd[6]);
+                if (val >= 100 && val <= 1000)
+                {
+                    g_game_speed_ms = (uint32_t)val;
+                    My_UART1_SendString("[OK] Speed updated!\r\n> ");
+                }
+                else
+                {
+                    My_UART1_SendString("[ERR] Range: 100~1000 ms\r\n> ");
+                }
+            }
+            else if (strcmp(cmd, "status") == 0)
+            {
+                char buf[64];
+                sprintf(buf, "Score: %d | Speed: %lu ms\r\n> ", game.score, g_game_speed_ms);
+                My_UART1_SendString(buf);
+            }
+            else
+            {
+                My_UART1_SendString("Unknown command\r\n> ");
+            }
+        }
+    }
+}
 /* USER CODE END 4 */
+
+/* USER CODE BEGIN Header_StartDefaultTask */
+/**
+  * @brief  Function implementing the defaultTask thread.
+  * @param  argument: Not used
+  * @retval None
+  */
+/* USER CODE END Header_StartDefaultTask */
+void StartDefaultTask(void *argument)
+{
+  /* USER CODE BEGIN 5 */
+  /* Infinite loop */
+  for(;;)
+  {
+    osDelay(1);
+  }
+  /* USER CODE END 5 */
+}
+
+/**
+  * @brief  Period elapsed callback in non blocking mode
+  * @note   This function is called  when TIM1 interrupt took place, inside
+  * HAL_TIM_IRQHandler(). It makes a direct call to HAL_IncTick() to increment
+  * a global variable "uwTick" used as application time base.
+  * @param  htim : TIM handle
+  * @retval None
+  */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  /* USER CODE BEGIN Callback 0 */
+
+  /* USER CODE END Callback 0 */
+  if (htim->Instance == TIM1) {
+    HAL_IncTick();
+  }
+  /* USER CODE BEGIN Callback 1 */
+
+  /* USER CODE END Callback 1 */
+}
 
 /**
   * @brief  This function is executed in case of error occurrence.
