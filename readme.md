@@ -4,7 +4,9 @@
 
 ## 遊玩演示
 
-[觀看完整遊玩影片（MP4）](204bb646-42ad-44c9-8921-f4fc05a3f862.mp4)
+https://github.com/user-attachments/assets/c7a83df0-6997-4cd7-a62a-435f273eaf27
+
+[在 GitHub Issue #1 觀看](https://github.com/v901203/f411_classic_dino/issues/1) · [下載原始影片（MP4）](204bb646-42ad-44c9-8921-f4fc05a3f862.mp4)
 
 ## 功能
 
